@@ -101,6 +101,14 @@ than editing the score CSV by hand.
 See `TRIAL_SET_GUIDE.md` for the data split, protocol source, construction
 method, and prepared trial path for every core trial set.
 
+For CHiME-6 and AliMeeting, overlap-aware labels use the complete annotated
+speaker set in `utt2speakers`: if the enrollment speaker has any
+positive-duration presence in the test segment, the trial is `target`. The
+legacy-compatible scalar `utt2spk` field remains unchanged, and this rule does
+not replace audio or alter pair order. Because utterance IDs and pair
+membership are unchanged, existing embedding caches remain reusable; regenerate
+scores and metrics with the updated trial labels.
+
 For `gsc_short`, the canonical utterance subset is committed in
 `resources/canonical/gsc/manifest.tsv`, and the canonical 220,000-row trial file
 is committed in `resources/canonical/gsc/trials_short.txt`. The corresponding

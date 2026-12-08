@@ -56,6 +56,12 @@ python3 "${OPEN_ROOT}/tools/prepare_alimeeting_data.py" \
     exit 1
   }
 
+python3 "${OPEN_ROOT}/tools/build_speaker_presence.py" \
+  --dataset alimeeting \
+  --raw-dir "${raw_dir}" \
+  --prepared-dir "${prep_dir}" \
+  --min-dur "${min_dur}" || exit 1
+
 n_utts=$(wc -l < "${prep_dir}/wav.scp")
 n_spks=$(wc -l < "${prep_dir}/spk2utt")
 echo "[AliMeeting] ${n_utts} utterances, ${n_spks} speakers."
@@ -72,11 +78,12 @@ trial_out="${prep_dir}/trials_meeting.txt"
 trial_near_far="${prep_dir}/trials_alimeeting_near_far.txt"
 trial_near_near="${prep_dir}/trials_alimeeting_near_near.txt"
 
-if [ ! -f "${trial_out}" ] || [ "${prep_dir}/wav.scp" -nt "${trial_out}" ]; then
+if [ ! -f "${trial_out}" ] || [ "${prep_dir}/wav.scp" -nt "${trial_out}" ] || [ "${prep_dir}/utt2speakers" -nt "${trial_out}" ]; then
   echo "[AliMeeting] Generating meeting trials ..."
   python3 "${OPEN_ROOT}/tools/make_trials_alimeeting.py" \
     --utt2spk     "${prep_dir}/utt2spk" \
     --utt2channel "${prep_dir}/utt2channel" \
+    --utt2speakers "${prep_dir}/utt2speakers" \
     --output      "${trial_out}" \
     --max-target-trials 20000 \
     --nontarget-ratio   10 || exit 1
@@ -108,12 +115,13 @@ pair_meta_out="${prep_dir}/pair_metadata_alimeeting_overlap.csv"
 utt2session_out="${prep_dir}/utt2session"
 overlap_stats_out="${prep_dir}/stats_alimeeting_overlap.json"
 
-if [ ! -f "${trial_overlap_light}" ] || [ ! -f "${trial_overlap_mid}" ] || [ ! -f "${trial_overlap_heavy}" ] || [ "${prep_dir}/wav.scp" -nt "${trial_overlap_light}" ]; then
+if [ ! -f "${trial_overlap_light}" ] || [ ! -f "${trial_overlap_mid}" ] || [ ! -f "${trial_overlap_heavy}" ] || [ "${prep_dir}/wav.scp" -nt "${trial_overlap_light}" ] || [ "${prep_dir}/utt2speakers" -nt "${trial_overlap_light}" ]; then
   echo "[AliMeeting] Generating overlap trials ..."
   python3 "${OPEN_ROOT}/tools/make_trials_alimeeting_overlap.py" \
     --raw-dir "${raw_dir}" \
     --utt2spk "${prep_dir}/utt2spk" \
     --utt2channel "${prep_dir}/utt2channel" \
+    --utt2speakers "${prep_dir}/utt2speakers" \
     --output-light "${trial_overlap_light}" \
     --output-mid "${trial_overlap_mid}" \
     --output-heavy "${trial_overlap_heavy}" \

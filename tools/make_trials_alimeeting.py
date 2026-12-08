@@ -16,8 +16,16 @@ Usage:
 
 import argparse
 import random
+import sys
 from collections import defaultdict
 from itertools import combinations
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from tools.speaker_presence import read_utt2speakers
 
 
 def get_args():
@@ -25,6 +33,7 @@ def get_args():
     p.add_argument("--utt2spk",     required=True)
     p.add_argument("--utt2channel", required=True)
     p.add_argument("--output",      required=True)
+    p.add_argument("--utt2speakers", default=None)
     p.add_argument("--max-target-trials", type=int, default=20000)
     p.add_argument("--nontarget-ratio",   type=int, default=10)
     p.add_argument("--seed", type=int, default=777)
@@ -48,6 +57,8 @@ def main():
             parts = line.strip().split()
             if len(parts) >= 2:
                 utt2ch[parts[0]] = parts[1]
+
+    utt2speakers = read_utt2speakers(Path(args.utt2speakers).resolve()) if args.utt2speakers else None
 
     valid = {u for u in utt2spk if u in utt2ch}
     print(f"[AliMeeting trials] {len(valid)} valid utterances, "
@@ -78,11 +89,20 @@ def main():
     all_trials = []
     seen = set()
 
-    def add(u1, u2, label, cond):
+    def add(u1, u2, label, cond, enrollment_utt=None, test_utt=None, preserve_order=False):
         p = tuple(sorted((u1, u2)))
         if p not in seen and u1 != u2:
             seen.add(p)
-            all_trials.append((p[0], p[1], label, cond))
+            if utt2speakers is not None:
+                enrollment_utt = enrollment_utt or u1
+                test_utt = test_utt or u2
+                label = (
+                    "target"
+                    if utt2spk[enrollment_utt] in utt2speakers[test_utt]
+                    else "nontarget"
+                )
+            row_u1, row_u2 = (u1, u2) if preserve_order else p
+            all_trials.append((row_u1, row_u2, label, cond))
             return True
         return False
 
@@ -110,7 +130,7 @@ def main():
         # Ensure near is u1
         if utt2ch.get(u1) == "far":
             u1, u2 = u2, u1
-        add(u1, u2, "target", "near_far")
+        add(u1, u2, "target", "near_far", enrollment_utt=u1, test_utt=u2)
     print(f"  near_far target:  {len(nf_targets)}")
 
     # Near-near non-target pairs.
@@ -123,7 +143,7 @@ def main():
         u1, u2 = random.sample(all_near, 2)
         if utt2spk[u1] == utt2spk[u2]:
             continue
-        if add(u1, u2, "nontarget", "near_near"):
+        if add(u1, u2, "nontarget", "near_near", enrollment_utt=u1, test_utt=u2):
             cnt += 1
     print(f"  near_near nontarget: {cnt}")
 
@@ -138,10 +158,15 @@ def main():
         u_far  = random.choice(all_far)
         if utt2spk[u_near] == utt2spk[u_far]:
             continue
-        p = tuple(sorted((u_near, u_far)))
-        if p not in seen:
-            seen.add(p)
-            all_trials.append((u_near, u_far, "nontarget", "near_far"))
+        if add(
+            u_near,
+            u_far,
+            "nontarget",
+            "near_far",
+            enrollment_utt=u_near,
+            test_utt=u_far,
+            preserve_order=True,
+        ):
             cnt += 1
     print(f"  near_far nontarget: {cnt}")
 

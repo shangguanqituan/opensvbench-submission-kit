@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.0 - 2026-12-08
+
+- Add deterministic `utt2speakers` sidecars for CHiME-6 and AliMeeting.
+- Define overlap-aware labels by speaker presence in the test segment: any
+  positive-duration presence of the enrollment speaker makes the trial a
+  `target`.
+- Preserve scalar `utt2spk` as the primary-speaker compatibility field and
+  keep audio, segment boundaries, pair identities, and row order unchanged.
+- Relabel the four affected core trial sets and freeze their new fingerprints.
+- Add speaker-set columns to CHiME-6 and AliMeeting pair metadata.
+
 ## 0.2.2 - 2026-10-27
 
 - Commit the historical 10,000-utterance GSC manifest and matching

@@ -7,9 +7,16 @@ import argparse
 import csv
 import json
 import random
+import sys
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from tools.speaker_presence import read_utt2speakers
 
 
 @dataclass(frozen=True)
@@ -45,6 +52,7 @@ def get_args() -> argparse.Namespace:
     parser.add_argument("--output", required=True)
     parser.add_argument("--output-pair-metadata", default=None)
     parser.add_argument("--output-stats", default=None)
+    parser.add_argument("--utt2speakers", default=None)
     parser.add_argument("--max-target-trials", type=int, default=5000)
     parser.add_argument("--nontarget-ratio", type=int, default=10)
     parser.add_argument("--seed", type=int, default=777)
@@ -185,7 +193,16 @@ def write_trials(path: Path, rows: list[tuple[str, str, str, str]]) -> None:
             f.write(f"{utt1} {utt2} {label} {condition}\n")
 
 
-def pair_metadata_row(utt1: Segment, utt2: Segment, label: str, condition: str, source: str) -> dict:
+def pair_metadata_row(
+    utt1: Segment,
+    utt2: Segment,
+    label: str,
+    condition: str,
+    source: str,
+    utt2speakers: dict[str, set[str]] | None = None,
+) -> dict:
+    speakers1 = (utt2speakers or {}).get(utt1.wearable_utt, {utt1.speaker_id})
+    speakers2 = (utt2speakers or {}).get(utt2.array_utt, {utt2.speaker_id})
     return {
         "utt1": utt1.wearable_utt,
         "utt2": utt2.array_utt,
@@ -193,6 +210,8 @@ def pair_metadata_row(utt1: Segment, utt2: Segment, label: str, condition: str, 
         "condition": condition,
         "speaker1": utt1.speaker_id,
         "speaker2": utt2.speaker_id,
+        "speakers1": ",".join(sorted(speakers1)),
+        "speakers2": ",".join(sorted(speakers2)),
         "session1": utt1.session_id,
         "session2": utt2.session_id,
         "location1": utt1.location,
@@ -219,6 +238,8 @@ def write_pair_metadata(path: Path, rows: list[dict]) -> None:
         "condition",
         "speaker1",
         "speaker2",
+        "speakers1",
+        "speakers2",
         "session1",
         "session2",
         "location1",
@@ -246,6 +267,7 @@ def main() -> None:
     args = get_args()
     rng = random.Random(args.seed)
     segments = load_manifest(Path(args.manifest).resolve())
+    utt2speakers = read_utt2speakers(Path(args.utt2speakers).resolve()) if args.utt2speakers else None
     grouped_targets, prep_stats = build_target_pool(segments)
     selected_targets = round_robin_limit(grouped_targets, args.max_target_trials, rng)
 
@@ -277,19 +299,52 @@ def main() -> None:
             continue
 
         seen_pairs.add(key)
-        rows.append((target.enroll.wearable_utt, target.test.array_utt, "target", target.condition))
+        target_label = (
+            "target"
+            if utt2speakers is None
+            or target.enroll.speaker_id in utt2speakers[target.test.array_utt]
+            else "nontarget"
+        )
+        rows.append((target.enroll.wearable_utt, target.test.array_utt, target_label, target.condition))
         condition_counts[target.condition] += 1
-        meta_rows.append(pair_metadata_row(target.enroll, target.test, "target", target.condition, "wearable_to_array_target"))
+        meta_rows.append(
+            pair_metadata_row(
+                target.enroll,
+                target.test,
+                target_label,
+                target.condition,
+                "wearable_to_array_target",
+                utt2speakers,
+            )
+        )
         kept_target_count += 1
 
         for impostor, source, impostor_key in nontarget_candidates:
             seen_pairs.add(impostor_key)
-            rows.append((target.enroll.wearable_utt, impostor.array_utt, "nontarget", target.condition))
+            impostor_label = (
+                "target"
+                if utt2speakers is not None
+                and target.enroll.speaker_id in utt2speakers[impostor.array_utt]
+                else "nontarget"
+            )
+            rows.append((target.enroll.wearable_utt, impostor.array_utt, impostor_label, target.condition))
             condition_counts[target.condition] += 1
-            nontarget_source_counts[source] += 1
-            meta_rows.append(pair_metadata_row(target.enroll, impostor, "nontarget", target.condition, source))
+            if impostor_label == "nontarget":
+                nontarget_source_counts[source] += 1
+            meta_rows.append(
+                pair_metadata_row(
+                    target.enroll,
+                    impostor,
+                    impostor_label,
+                    target.condition,
+                    source,
+                    utt2speakers,
+                )
+            )
 
-    rows.sort()
+    records = sorted(zip(rows, meta_rows), key=lambda item: item[0])
+    rows = [row for row, _metadata in records]
+    meta_rows = [metadata for _row, metadata in records]
     output_path = Path(args.output).resolve()
     output_path.parent.mkdir(parents=True, exist_ok=True)
     write_trials(output_path, rows)
@@ -304,8 +359,8 @@ def main() -> None:
         "num_trials": len(rows),
         "labels": dict(sorted(Counter(row[2] for row in rows).items())),
         "conditions": dict(sorted(condition_counts.items())),
-        "target_count": kept_target_count,
-        "nontarget_count": kept_target_count * args.nontarget_ratio,
+        "target_count": sum(row[2] == "target" for row in rows),
+        "nontarget_count": sum(row[2] == "nontarget" for row in rows),
         "nontarget_ratio_requested": args.nontarget_ratio,
         "selected_target_candidates": len(selected_targets),
         "skipped_duplicate_targets": skipped_duplicate_targets,

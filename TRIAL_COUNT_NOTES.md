@@ -40,6 +40,13 @@ Some trial files contain repeated canonical pairs. The kit writes one score per
 unique pair, and the leaderboard expands it against the frozen file. Do not pad
 the CSV manually.
 
+CHiME-6 and AliMeeting overlap-aware protocols keep the original audio and pair
+order but classify a pair as `target` whenever the enrollment speaker has any
+positive-duration presence in the test segment. The primary-speaker `utt2spk`
+field is retained for compatibility; the complete speaker set is in
+`utt2speakers`. Existing embeddings remain valid because utterance IDs and pair
+membership do not change; only score/metric generation needs to be repeated.
+
 The canonical GLOBE manifest, shard list, and trial file are under
 `resources/canonical/globe/`. Run `./scripts/03_precheck_full_core.sh` to check
 the local files and their fingerprints.

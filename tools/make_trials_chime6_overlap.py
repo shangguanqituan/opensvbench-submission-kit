@@ -7,9 +7,16 @@ import argparse
 import csv
 import json
 import random
+import sys
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from tools.speaker_presence import read_utt2speakers
 
 
 TARGET_BUCKETS = ("overlap_light", "overlap_mid", "overlap_heavy")
@@ -55,6 +62,7 @@ def get_args() -> argparse.Namespace:
     parser.add_argument("--output", required=True)
     parser.add_argument("--output-pair-metadata", required=True)
     parser.add_argument("--output-stats", required=True)
+    parser.add_argument("--utt2speakers", default=None)
     parser.add_argument("--clean-max-overlap", type=float, default=0.05)
     parser.add_argument("--light-max-overlap", type=float, default=0.20)
     parser.add_argument("--mid-max-overlap", type=float, default=0.50)
@@ -196,7 +204,13 @@ def target_utt(seg: Segment, channel_pair: str) -> str:
     return seg.wearable_utt if channel_pair == "ww" else seg.array_utt
 
 
-def pair_metadata_row(target: TargetPair, test_segment: Segment, label: str, source: str) -> dict:
+def pair_metadata_row(
+    target: TargetPair,
+    test_segment: Segment,
+    label: str,
+    source: str,
+    utt2speakers: dict[str, set[str]] | None = None,
+) -> dict:
     if target.channel_pair == "ww":
         array_id_1 = "none"
         array_id_2 = "none"
@@ -212,6 +226,10 @@ def pair_metadata_row(target: TargetPair, test_segment: Segment, label: str, sou
         channel_1 = "array"
         channel_2 = "array"
 
+    enroll_utt = target.enroll_utt
+    test_utt = target_utt(test_segment, target.channel_pair)
+    speakers1 = (utt2speakers or {}).get(enroll_utt, {target.enroll.speaker_id})
+    speakers2 = (utt2speakers or {}).get(test_utt, {test_segment.speaker_id})
     return {
         "utt1": target.enroll_utt,
         "utt2": target_utt(test_segment, target.channel_pair),
@@ -219,6 +237,8 @@ def pair_metadata_row(target: TargetPair, test_segment: Segment, label: str, sou
         "condition": target.condition,
         "speaker1": target.enroll.speaker_id,
         "speaker2": test_segment.speaker_id,
+        "speakers1": ",".join(sorted(speakers1)),
+        "speakers2": ",".join(sorted(speakers2)),
         "session1": target.enroll.session_id,
         "session2": test_segment.session_id,
         "location1": target.enroll.location,
@@ -252,6 +272,8 @@ def write_pair_metadata(path: Path, rows: list[dict]) -> None:
         "condition",
         "speaker1",
         "speaker2",
+        "speakers1",
+        "speakers2",
         "session1",
         "session2",
         "location1",
@@ -280,6 +302,7 @@ def main() -> None:
     args = get_args()
     rng = random.Random(args.seed)
     segments = load_manifest(Path(args.manifest).resolve())
+    utt2speakers = read_utt2speakers(Path(args.utt2speakers).resolve()) if args.utt2speakers else None
 
     bucketed: dict[str, list[Segment]] = defaultdict(list)
     for seg in segments:
@@ -342,13 +365,20 @@ def main() -> None:
             continue
 
         seen_pairs.add(target_key)
-        rows.append((target.enroll_utt, target.test_utt, "target", target.condition))
+        target_label = (
+            "target"
+            if utt2speakers is None
+            or target.enroll.speaker_id in utt2speakers[target.test_utt]
+            else "nontarget"
+        )
+        rows.append((target.enroll_utt, target.test_utt, target_label, target.condition))
         pair_rows.append(
             pair_metadata_row(
                 target=target,
                 test_segment=target.test,
-                label="target",
+                label=target_label,
                 source=f"clean_to_overlap_target_{target.channel_pair}",
+                utt2speakers=utt2speakers,
             )
         )
         condition_counts[target.condition] += 1
@@ -357,18 +387,27 @@ def main() -> None:
 
         for impostor, source, key in nontarget_candidates:
             seen_pairs.add(key)
-            rows.append((target.enroll_utt, target_utt(impostor, target.channel_pair), "nontarget", target.condition))
+            impostor_utt = target_utt(impostor, target.channel_pair)
+            impostor_label = (
+                "target"
+                if utt2speakers is not None
+                and target.enroll.speaker_id in utt2speakers[impostor_utt]
+                else "nontarget"
+            )
+            rows.append((target.enroll_utt, impostor_utt, impostor_label, target.condition))
             pair_rows.append(
                 pair_metadata_row(
                     target=target,
                     test_segment=impostor,
-                    label="nontarget",
+                    label=impostor_label,
                     source=f"{source}_{target.channel_pair}",
+                    utt2speakers=utt2speakers,
                 )
             )
             condition_counts[target.condition] += 1
             channel_counts[target.channel_pair] += 1
-            nontarget_source_counts[source] += 1
+            if impostor_label == "nontarget":
+                nontarget_source_counts[source] += 1
 
     output_path = Path(args.output).resolve()
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -384,8 +423,8 @@ def main() -> None:
         "labels": dict(sorted(Counter(label for _, _, label, _ in rows).items())),
         "conditions": dict(sorted(condition_counts.items())),
         "channel_pairs": dict(sorted(channel_counts.items())),
-        "target_count": kept_targets,
-        "nontarget_count": kept_targets * args.nontarget_ratio,
+        "target_count": sum(label == "target" for _, _, label, _ in rows),
+        "nontarget_count": sum(label == "nontarget" for _, _, label, _ in rows),
         "nontarget_ratio_requested": args.nontarget_ratio,
         "candidate_counts": dict(sorted(candidate_counts.items())),
         "selected_target_counts": dict(sorted(selected_counts.items())),

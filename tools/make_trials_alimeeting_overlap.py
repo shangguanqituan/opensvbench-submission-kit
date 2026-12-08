@@ -26,6 +26,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from tools.prepare_alimeeting_data import find_dir, get_spk_from_tier_far, parse_textgrid
+from tools.speaker_presence import read_utt2speakers
 
 
 def get_args() -> argparse.Namespace:
@@ -33,6 +34,7 @@ def get_args() -> argparse.Namespace:
     parser.add_argument("--raw-dir", required=True, help="AliMeeting raw-data root")
     parser.add_argument("--utt2spk", required=True)
     parser.add_argument("--utt2channel", required=True)
+    parser.add_argument("--utt2speakers", default=None)
     parser.add_argument("--output-light", required=True)
     parser.add_argument("--output-mid", required=True)
     parser.add_argument("--output-heavy", required=True)
@@ -233,8 +235,12 @@ def write_pair_metadata(path: Path, rows: list[dict[str, Any]]) -> None:
     fieldnames = [
         "utt1",
         "utt2",
+        "label",
+        "condition",
         "speaker1",
         "speaker2",
+        "speakers1",
+        "speakers2",
         "session1",
         "session2",
         "source",
@@ -266,6 +272,7 @@ def main() -> None:
 
     utt2spk = read_mapping(Path(args.utt2spk))
     utt2channel = read_mapping(Path(args.utt2channel))
+    utt2speakers = read_utt2speakers(Path(args.utt2speakers).resolve()) if args.utt2speakers else None
     all_utt_ids = sorted(set(utt2spk) & set(utt2channel))
     far_utt_ids = sorted(utt_id for utt_id in all_utt_ids if utt2channel.get(utt_id) == "far")
 
@@ -405,13 +412,23 @@ def main() -> None:
 
         rows: list[tuple[str, str, str, str]] = []
         for enroll_utt, test_utt in sorted(target_pairs):
-            rows.append((enroll_utt, test_utt, "target", bucket))
+            label = (
+                "target"
+                if utt2speakers is None
+                or utt2spk[enroll_utt] in utt2speakers[test_utt]
+                else "nontarget"
+            )
+            rows.append((enroll_utt, test_utt, label, bucket))
             pair_metadata_rows.append(
                 {
                     "utt1": enroll_utt,
                     "utt2": test_utt,
+                    "label": label,
+                    "condition": bucket,
                     "speaker1": utt2spk[enroll_utt],
                     "speaker2": utt2spk[test_utt],
+                    "speakers1": ",".join(sorted((utt2speakers or {}).get(enroll_utt, {utt2spk[enroll_utt]}))),
+                    "speakers2": ",".join(sorted((utt2speakers or {}).get(test_utt, {utt2spk[test_utt]}))),
                     "session1": utt_info[enroll_utt]["session_id"],
                     "session2": utt_info[test_utt]["session_id"],
                     "source": "same_speaker_clean_to_overlap",
@@ -420,13 +437,23 @@ def main() -> None:
                 }
             )
         for enroll_utt, test_utt, source in sorted(nontarget_pairs):
-            rows.append((enroll_utt, test_utt, "nontarget", bucket))
+            label = (
+                "target"
+                if utt2speakers is not None
+                and utt2spk[enroll_utt] in utt2speakers[test_utt]
+                else "nontarget"
+            )
+            rows.append((enroll_utt, test_utt, label, bucket))
             pair_metadata_rows.append(
                 {
                     "utt1": enroll_utt,
                     "utt2": test_utt,
+                    "label": label,
+                    "condition": bucket,
                     "speaker1": utt2spk[enroll_utt],
                     "speaker2": utt2spk[test_utt],
+                    "speakers1": ",".join(sorted((utt2speakers or {}).get(enroll_utt, {utt2spk[enroll_utt]}))),
+                    "speakers2": ",".join(sorted((utt2speakers or {}).get(test_utt, {utt2spk[test_utt]}))),
                     "session1": utt_info[enroll_utt]["session_id"],
                     "session2": utt_info[test_utt]["session_id"],
                     "source": f"{source}_nontarget",
@@ -436,10 +463,24 @@ def main() -> None:
             )
 
         write_trial_file(output_path, rows)
-        target_count = len(target_pairs)
-        nontarget_count = len(nontarget_pairs)
-        same_session_count = sum(1 for _u1, _u2, source in nontarget_pairs if source == "same_session")
-        cross_session_count = nontarget_count - same_session_count
+        target_count = sum(label == "target" for _, _, label, _ in rows)
+        nontarget_count = sum(label == "nontarget" for _, _, label, _ in rows)
+        label_by_pair = {
+            (enroll_utt, test_utt): label
+            for enroll_utt, test_utt, label, _condition in rows
+        }
+        same_session_count = sum(
+            1
+            for enroll_utt, test_utt, source in nontarget_pairs
+            if source == "same_session"
+            and label_by_pair[(enroll_utt, test_utt)] == "nontarget"
+        )
+        cross_session_count = sum(
+            1
+            for enroll_utt, test_utt, source in nontarget_pairs
+            if source == "cross_session"
+            and label_by_pair[(enroll_utt, test_utt)] == "nontarget"
+        )
         eligible_speakers = sum(
             1
             for speaker_id in clean_by_speaker
